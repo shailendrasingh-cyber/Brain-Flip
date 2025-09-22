@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Memory Recall — 7-Trial Experiment</title>
+  <!-- Bootstrap CDN for quick layout -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    #app { max-width: 980px; margin: 30px auto; }
+    #wordArea { min-height: 120px; border-radius: 12px; border: 1px dashed #0e2c53; padding: 16px; background: #f8fbff; }
+    #status { min-height: 30px; }
+    #resultsTable td, #resultsTable th { vertical-align: middle; }
+    #chartCard { display:none; }
+    .word-pill { display:inline-block; margin:6px 6px; padding:8px 12px; border-radius:999px; border:1px solid #0e2c53; background:#fff; }
+    textarea#recallInput { height:120px; }
+  </style>
+</head>
+<body>
+  <div id="app" class="container">
+    <div class="card shadow-sm">
+      <div class="card-body">
+        <h3 class="card-title">Memory Recall Test — 7 Trials</h3>
+        <p id="intro">This demo implements the list-learning 7-trial protocol. The default 10-word list will be used automatically.</p>
+
+        <div id="experiment">
+          <div class="mb-3">
+            <div class="d-flex justify-content-between align-items-center">
+              <div>
+                <strong>Trial:</strong> <span id="trialNum">1</span> / 7
+              </div>
+              <div id="status" class="text-muted">Not started</div>
+            </div>
+          </div>
+
+          <div id="wordArea" class="mb-3">
+            <div id="wordPills" class="d-flex flex-wrap"></div>
+          </div>
+
+          <div id="timers" class="mb-3 small text-muted">
+            Display: <span id="displayTimer">0</span>s • Delay: 5s
+          </div>
+
+          <div id="recallSection" style="display:none">
+            <label for="recallInput" class="form-label">Enter all words you remember (separate by commas or new lines):</label>
+            <textarea id="recallInput" class="form-control"></textarea>
+            <div class="mt-2">
+              <button id="submitRecall" class="btn btn-success">Submit Recall</button>
+            </div>
+          </div>
+
+          <div class="mt-3">
+            <table id="resultsTable" class="table table-sm">
+              <thead>
+                <tr><th>Trial</th><th>Correct</th><th>Presented</th><th>Notes</th></tr>
+              </thead>
+              <tbody id="resultsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="chartCard" class="mt-4 card">
+          <div class="card-body">
+            <h5>Learning curve & classification</h5>
+            <canvas id="learningChart" height="120"></canvas>
+            <div id="classification" class="mt-3 fw-semibold"></div>
+            <div class="mt-3">
+              <button id="downloadCSV" class="btn btn-outline-primary btn-sm">Download CSV</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <footer class="text-center mt-3 small text-muted">
+      Prototype — adapt thresholds and times to your study.
+    </footer>
+  </div>
+
+  <script>
+    // Defaults
+    const defaultWords = [
+      'apple','river','chair','window','paper',
+      'mountain','train','garden','pencil','bottle'
+    ];
+    const totalTrials = 7;
+    const displayTimeFirst = 5;
+    const displayTimeOther = 5;
+    const delayTime = 5;
+
+    // State
+    let words = [];
+    let trial = 1;
+    let results = [];
+    let displayTimerInterval = null;
+
+    // Elements
+    const experimentEl = document.getElementById('experiment');
+    const trialNumEl = document.getElementById('trialNum');
+    const statusEl = document.getElementById('status');
+    const wordPillsEl = document.getElementById('wordPills');
+    const displayTimerEl = document.getElementById('displayTimer');
+    const recallSectionEl = document.getElementById('recallSection');
+    const recallInputEl = document.getElementById('recallInput');
+    const submitRecallBtn = document.getElementById('submitRecall');
+    const resultsBodyEl = document.getElementById('resultsBody');
+    const chartCardEl = document.getElementById('chartCard');
+    const classificationEl = document.getElementById('classification');
+    const downloadCSVBtn = document.getElementById('downloadCSV');
+
+    // Start automatically with default list
+    window.onload = () => {
+      words = defaultWords.slice();
+      startExperiment();
+    };
+
+    function startExperiment() {
+      trial = 1; results = [];
+      experimentEl.style.display = 'block';
+      chartCardEl.style.display = 'none';
+      resultsBodyEl.innerHTML = '';
+      trialNumEl.textContent = trial;
+      startTrial();
+    }
+
+    submitRecallBtn.addEventListener('click', ()=>{
+      const raw = recallInputEl.value.trim();
+      const recalled = raw.split(/\r?\n|,|\s+/).map(s=>s.trim()).filter(Boolean).map(s=>s.toLowerCase());
+      const presentedSet = new Set(words.map(w=>w.toLowerCase()));
+      let correctCount = 0; let notes = [];
+      const matched = new Set();
+      recalled.forEach(r=>{
+        if(presentedSet.has(r) && !matched.has(r)) {
+          correctCount++; matched.add(r);
+        } else if (r) notes.push(r + ' (not present / duplicate)');
+      });
+
+      results.push({trial, correct: correctCount, presented: words.length, notes: notes.join('; ')});
+      appendResultRow(results[results.length-1]);
+
+      recallInputEl.value = '';
+      recallSectionEl.style.display = 'none';
+      statusEl.textContent = `Submitted trial ${trial}`;
+
+      if(trial < totalTrials) {
+        trial++;
+        trialNumEl.textContent = trial;
+        setTimeout(()=> startTrial(), 1000);
+      } else {
+        finishExperiment();
+      }
+    });
+
+    function startTrial() {
+      statusEl.textContent = 'Showing words...';
+      recallSectionEl.style.display = 'none';
+      renderWordPills(words);
+
+      const displayTime = (trial === 1) ? displayTimeFirst : displayTimeOther;
+      startDisplayTimer(displayTime);
+    }
+
+    function startDisplayTimer(seconds) {
+      clearInterval(displayTimerInterval);
+      let remaining = seconds;
+      displayTimerEl.textContent = remaining;
+      displayTimerInterval = setInterval(()=>{
+        remaining--; displayTimerEl.textContent = remaining;
+        if(remaining <= 0) {
+          clearInterval(displayTimerInterval);
+          hideWordsThenDelay();
+        }
+      }, 1000);
+    }
+
+    function hideWordsThenDelay() {
+      wordPillsEl.innerHTML = '';
+      statusEl.textContent = `Waiting ${delayTime}s before recall...`;
+      let d = delayTime;
+      const dInt = setInterval(()=>{
+        d--; 
+        if(d<=0){ clearInterval(dInt); showRecallInput(); }
+        statusEl.textContent = `Waiting ${d}s before recall...`;
+      },1000);
+    }
+
+    function showRecallInput() {
+      statusEl.textContent = 'Please recall the words now.';
+      recallSectionEl.style.display = 'block';
+      recallInputEl.focus();
+    }
+
+    function renderWordPills(list) {
+      wordPillsEl.innerHTML = '';
+      list.forEach(w=>{
+        const sp = document.createElement('span'); 
+        sp.className='word-pill'; 
+        sp.textContent = w; 
+        wordPillsEl.appendChild(sp);
+      });
+    }
+
+    function appendResultRow(r) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${r.trial}</td><td>${r.correct}</td><td>${r.presented}</td><td>${r.notes||''}</td>`;
+      resultsBodyEl.appendChild(tr);
+    }
+
+    function finishExperiment() {
+      statusEl.textContent = 'Experiment complete — plotting results.';
+      chartCardEl.style.display = 'block';
+      showChartAndClassify();
+    }
+
+    function showChartAndClassify() {
+      const labels = results.map(r=> 'T' + r.trial);
+      const data = results.map(r=> r.correct);
+
+      const ctx = document.getElementById('learningChart').getContext('2d');
+      if(window._memoryChart) { window._memoryChart.destroy(); }
+      window._memoryChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{ label: 'Items correct', data: data, tension: 0.25, fill: false, pointRadius:6 }]
+        },
+        options: {responsive:true, scales:{y:{beginAtZero:true, max: Math.max(10, Math.max(...data)+1)}}}
+      });
+
+      const first = data[0];
+      const last = data[data.length-1];
+      const gain = last - first;
+      const aulc = data.reduce((a,b)=>a+b,0);
+      let label = '';
+      if(last <= 4 && gain <= 1) label = 'Poor short-term / learning performance.';
+      else if(last >= 8 && gain >= 3) label = 'Good memory & learning across trials.';
+      else label = 'Average — some learning seen; interpret with caution.';
+
+      classificationEl.innerHTML =
+        `First trial: <strong>${first}</strong> • Final trial: <strong>${last}</strong> • Gain: <strong>${gain}</strong> • AULC: <strong>${aulc}</strong><br>
+         <div class="mt-2">Interpretation: <span>${label}</span></div>`;
+    }
+
+    downloadCSVBtn.addEventListener('click', ()=>{
+      if(results.length === 0) return alert('No results to download');
+      const rows = [['trial','correct','presented','notes']];
+      results.forEach(r=> rows.push([r.trial, r.correct, r.presented, `"${(r.notes||'').replace(/"/g,'""')}"`]));
+      const csv = rows.map(r=> r.join(',')).join('\n');
+      const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); 
+      a.href = url; 
+      a.download = 'memory_results.csv'; 
+      document.body.appendChild(a); 
+      a.click(); 
+      a.remove(); 
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>
